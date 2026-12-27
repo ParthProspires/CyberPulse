@@ -1,34 +1,48 @@
 
+import time
 import requests
 from datetime import datetime, timezone
 from sqlalchemy import text
 
 from database.connection import engine
 
+
 NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+RESULTS_PER_PAGE = 2000
+MAX_RECORDS = 6000
+REQUEST_DELAY = 6
 
 
 def parse_date(value):
+
     if not value:
         return None
 
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def extract_cvss(cve):
+
     metrics = cve.get("metrics", {})
 
-    # Prefer newer CVSS versions
-    for metric_name in ["cvssMetricV40", "cvssMetricV31",
-                        "cvssMetricV30", "cvssMetricV2"]:
+    for metric_name in [
+        "cvssMetricV40",
+        "cvssMetricV31",
+        "cvssMetricV30",
+        "cvssMetricV2"
+    ]:
 
         metric_list = metrics.get(metric_name, [])
 
         if metric_list:
+
             cvss_data = metric_list[0].get("cvssData", {})
 
             score = cvss_data.get("baseScore")
+
             severity = (
                 cvss_data.get("baseSeverity")
                 or metric_list[0].get("baseSeverity")
@@ -39,33 +53,120 @@ def extract_cvss(cve):
     return None, None
 
 
-def fetch_vulnerabilities(results_per_page=20):
+# Extract CPE records recursively from NVD configurations
+def extract_cpe_matches(cve):
 
-    params = {
-        "resultsPerPage": results_per_page,
-        "startIndex": 0
-    }
+    matches = []
 
-    response = requests.get(
-        NVD_API_URL,
-        params=params,
-        timeout=30
-    )
+    def process_node(node):
 
-    response.raise_for_status()
+        for item in node.get("cpeMatch", []):
 
-    data = response.json()
-    records = data.get("vulnerabilities", [])
+            criteria = item.get("criteria")
 
-    print("Total NVD records:", data.get("totalResults", 0))
-    print("Records fetched:", len(records))
+            if not criteria:
+                continue
 
-    return records
+            matches.append({
+                "cve_id": cve.get("id"),
+                "match_criteria_id": item.get("matchCriteriaId"),
+                "cpe_criteria": criteria,
+                "vulnerable": item.get("vulnerable", False),
+                "version_start_including": item.get("versionStartIncluding"),
+                "version_start_excluding": item.get("versionStartExcluding"),
+                "version_end_including": item.get("versionEndIncluding"),
+                "version_end_excluding": item.get("versionEndExcluding")
+            })
+
+        for child in node.get("nodes", []):
+            process_node(child)
+
+    for configuration in cve.get("configurations", []):
+
+        for node in configuration.get("nodes", []):
+            process_node(node)
+
+    return matches
 
 
+# Fetch NVD vulnerability records
+def fetch_vulnerabilities():
+
+    all_records = []
+
+    start_index = 0
+
+    print("\nStarting NVD vulnerability ingestion...\n")
+
+    while start_index < MAX_RECORDS:
+
+        page_size = min(
+            RESULTS_PER_PAGE,
+            MAX_RECORDS - start_index
+        )
+
+        params = {
+            "resultsPerPage": page_size,
+            "startIndex": start_index
+        }
+
+        try:
+
+            response = requests.get(
+                NVD_API_URL,
+                params=params,
+                timeout=60
+            )
+
+            response.raise_for_status()
+
+            data = response.json()
+
+            records = data.get("vulnerabilities", [])
+
+            total_results = data.get("totalResults", 0)
+
+            actual_page_size = data.get("resultsPerPage", len(records))
+
+            if not records:
+                print("No more records available.")
+                break
+
+            all_records.extend(records)
+
+            print(
+                f"Fetched {len(all_records)} / "
+                f"{min(total_results, MAX_RECORDS)} ..."
+            )
+
+            start_index += len(records)
+
+            if start_index >= total_results:
+                break
+
+            if start_index >= MAX_RECORDS:
+                break
+
+            if actual_page_size < page_size:
+                print("Warning: API returned fewer records than requested.")
+
+            time.sleep(REQUEST_DELAY)
+
+        except requests.RequestException as error:
+
+            print("\nNVD API Error:", error)
+
+            break
+
+    print("\nTotal records collected:", len(all_records))
+
+    return all_records
+
+
+# Save vulnerability and CPE records
 def save_vulnerabilities(records):
 
-    sql = text("""
+    vulnerability_sql = text("""
         INSERT INTO vulnerabilities (
             cve_id,
             description,
@@ -93,10 +194,46 @@ def save_vulnerabilities(records):
             source_url = VALUES(source_url)
     """)
 
-    rows = []
+    delete_cpe_sql = text("""
+        DELETE FROM vulnerability_cpe_matches
+        WHERE cve_id = :cve_id
+    """)
+
+    cpe_sql = text("""
+        INSERT INTO vulnerability_cpe_matches (
+            cve_id,
+            match_criteria_id,
+            cpe_criteria,
+            vulnerable,
+            version_start_including,
+            version_start_excluding,
+            version_end_including,
+            version_end_excluding
+        )
+        VALUES (
+            :cve_id,
+            :match_criteria_id,
+            :cpe_criteria,
+            :vulnerable,
+            :version_start_including,
+            :version_start_excluding,
+            :version_end_including,
+            :version_end_excluding
+        )
+    """)
+
+    vulnerability_rows = []
+    cpe_rows = []
+    processed_cve_ids = []
 
     for item in records:
+
         cve = item.get("cve", {})
+
+        cve_id = cve.get("id")
+
+        if not cve_id:
+            continue
 
         descriptions = cve.get("descriptions", [])
 
@@ -111,30 +248,64 @@ def save_vulnerabilities(records):
 
         cvss_score, severity = extract_cvss(cve)
 
-        rows.append({
-            "cve_id": cve.get("id"),
+        vulnerability_rows.append({
+            "cve_id": cve_id,
             "description": description,
             "published_date": parse_date(cve.get("published")),
             "last_modified": parse_date(cve.get("lastModified")),
             "cvss_score": cvss_score,
             "severity": severity,
-            "source_url": f"https://nvd.nist.gov/vuln/detail/{cve.get('id')}"
+            "source_url": f"https://nvd.nist.gov/vuln/detail/{cve_id}"
         })
 
-    if rows:
-        with engine.begin() as connection:
-            connection.execute(sql, rows)
+        processed_cve_ids.append({"cve_id": cve_id})
 
-    print("Records saved or updated:", len(rows))
+        cpe_rows.extend(extract_cpe_matches(cve))
+
+    if vulnerability_rows:
+
+        with engine.begin() as connection:
+
+            # Insert vulnerabilities first because CPE table has a foreign key
+            connection.execute(
+                vulnerability_sql,
+                vulnerability_rows
+            )
+
+            # Remove older CPE records for refreshed CVEs
+            connection.execute(
+                delete_cpe_sql,
+                processed_cve_ids
+            )
+
+            # Insert the latest CPE information
+            if cpe_rows:
+
+                connection.execute(
+                    cpe_sql,
+                    cpe_rows
+                )
+
+    print("Vulnerabilities saved:", len(vulnerability_rows))
+    print("CPE records extracted:", len(cpe_rows))
 
 
 if __name__ == "__main__":
 
     try:
-        records = fetch_vulnerabilities(results_per_page=20)
-        save_vulnerabilities(records)
 
-        print("NVD ingestion completed successfully!")
+        records = fetch_vulnerabilities()
+
+        if records:
+
+            save_vulnerabilities(records)
+
+            print("\nNVD and CPE ingestion completed successfully!")
+
+        else:
+
+            print("\nNo records were collected.")
 
     except Exception as error:
-        print("NVD ingestion failed:", error)
+
+        print("\nNVD ingestion failed:", error)
