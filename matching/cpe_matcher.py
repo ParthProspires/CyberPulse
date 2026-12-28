@@ -1,5 +1,5 @@
-
 import re
+import json
 from collections import defaultdict
 
 from packaging.version import Version, InvalidVersion
@@ -125,6 +125,55 @@ def check_version_range(asset_version, row):
 
     return None, "Installed version is outside CPE range"
 
+def save_matches(results):
+    """Save the latest asset-CVE matching results to MySQL."""
+
+    with engine.begin() as connection:
+
+        # Replace previous evaluation results with the latest run.
+        connection.execute(
+            text("DELETE FROM asset_vulnerability_matches")
+        )
+
+        for item in results.values():
+
+            connection.execute(
+                text("""
+                    INSERT INTO asset_vulnerability_matches
+                    (
+                        asset_id,
+                        cve_id,
+                        match_status,
+                        evidence_count,
+                        match_reason,
+                        evidence_details,
+                        matcher_version
+                    )
+                    VALUES
+                    (
+                        :asset_id,
+                        :cve_id,
+                        :match_status,
+                        :evidence_count,
+                        :match_reason,
+                        CAST(:evidence_details AS JSON),
+                        :matcher_version
+                    )
+                """),
+                {
+                    "asset_id": item["asset_id"],
+                    "cve_id": item["cve_id"],
+                    "match_status": item["status"],
+                    "evidence_count": item["evidence_count"],
+                    "match_reason": "; ".join(sorted(item["reasons"])),
+                    "evidence_details": json.dumps(
+                        item["evidence_details"]
+                    ),
+                    "matcher_version": "1.0"
+                }
+            )
+
+    print("\nDatabase: Matching results saved successfully!")
 
 def find_matches():
 
@@ -194,16 +243,27 @@ def find_matches():
                     "status": status,
                     "reasons": set(),
                     "evidence_count": 0,
+                    "evidence_details": [],
                 }
 
             item = results[key]
             item["evidence_count"] += 1
             item["reasons"].add(reason)
+            item["evidence_details"].append({
+                "cpe_criteria": row["cpe_criteria"],
+                "cpe_version": cpe["version"],
+                "version_start_including": row["version_start_including"],
+                "version_start_excluding": row["version_start_excluding"],
+                "version_end_including": row["version_end_including"],
+                "version_end_excluding": row["version_end_excluding"],
+                "status": status,
+                "reason": reason
+            })
 
             # If any criterion needs review, retain the cautious status.
             if status == "needs_review":
                 item["status"] = "needs_review"
-
+    save_matches(results)
     print("\n========== CYBERPULSE ASSET MATCHING ==========\n")
 
     if not results:
