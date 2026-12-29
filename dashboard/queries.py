@@ -289,21 +289,22 @@ def get_kev_ransomware_breakdown():
         return pd.read_sql(text(query), connection)
 
 
-def search_vulnerabilities(
+def _build_vuln_filters(
     search_term: str = "",
     severities: list[str] | None = None,
     kev_only: bool = False,
     min_cvss: float = 0.0,
     min_epss: float = 0.0,
-    limit: int = 100,
-):
-    """Search and filter real vulnerabilities safely with parameterized SQL."""
+) -> tuple[str, dict]:
+    """Build parameterized WHERE clause and bind values for vulnerability filtering."""
     clauses = ["1 = 1"]
-    params: dict = {"limit": int(limit)}
+    params: dict = {}
 
     term = (search_term or "").strip()
     if term:
-        clauses.append("(cve_id LIKE :term OR description LIKE :term OR vendor_project LIKE :term OR product LIKE :term)")
+        clauses.append(
+            "(cve_id LIKE :term OR description LIKE :term OR vendor_project LIKE :term OR product LIKE :term)"
+        )
         params["term"] = f"%{term}%"
 
     if severities:
@@ -312,7 +313,9 @@ def search_vulnerabilities(
             key = f"sev_{idx}"
             placeholders.append(f":{key}")
             params[key] = sev
-        clauses.append(f"COALESCE(UPPER(severity), 'UNSPECIFIED') IN ({', '.join(placeholders)})")
+        clauses.append(
+            f"COALESCE(UPPER(severity), 'UNSPECIFIED') IN ({', '.join(placeholders)})"
+        )
 
     if kev_only:
         clauses.append("is_kev = 1")
@@ -325,7 +328,57 @@ def search_vulnerabilities(
         clauses.append("epss_score >= :min_epss")
         params["min_epss"] = float(min_epss)
 
-    where_sql = " AND ".join(clauses)
+    return " AND ".join(clauses), params
+
+
+def count_vulnerabilities(
+    search_term: str = "",
+    severities: list[str] | None = None,
+    kev_only: bool = False,
+    min_cvss: float = 0.0,
+    min_epss: float = 0.0,
+) -> int:
+    """Return exact total number of vulnerabilities matching the current filters."""
+    where_sql, params = _build_vuln_filters(
+        search_term=search_term,
+        severities=severities,
+        kev_only=kev_only,
+        min_cvss=min_cvss,
+        min_epss=min_epss,
+    )
+    query = f"SELECT COUNT(*) FROM unified_vulnerability_intelligence WHERE {where_sql}"
+    with engine.connect() as connection:
+        return int(connection.execute(text(query), params).scalar() or 0)
+
+
+_VULN_SORT_CLAUSES = {
+    "Highest CVSS": "COALESCE(cvss_score, -1) DESC, COALESCE(epss_score, -1) DESC, published_date DESC",
+    "Highest EPSS": "COALESCE(epss_score, -1) DESC, COALESCE(cvss_score, -1) DESC, published_date DESC",
+    "Newest Published": "published_date DESC, COALESCE(cvss_score, -1) DESC",
+    "Lowest CVSS": "cvss_score IS NULL, cvss_score ASC, COALESCE(epss_score, -1) DESC",
+}
+
+
+def search_vulnerabilities(
+    search_term: str = "",
+    severities: list[str] | None = None,
+    kev_only: bool = False,
+    min_cvss: float = 0.0,
+    min_epss: float = 0.0,
+    limit: int = 100,
+    sort_by: str = "Highest CVSS",
+):
+    """Search and filter real vulnerabilities safely with parameterized SQL."""
+    where_sql, params = _build_vuln_filters(
+        search_term=search_term,
+        severities=severities,
+        kev_only=kev_only,
+        min_cvss=min_cvss,
+        min_epss=min_epss,
+    )
+    params["limit"] = int(limit)
+    order_sql = _VULN_SORT_CLAUSES.get(sort_by, _VULN_SORT_CLAUSES["Highest CVSS"])
+
     query = f"""
         SELECT
             cve_id,
@@ -341,7 +394,7 @@ def search_vulnerabilities(
             source_url
         FROM unified_vulnerability_intelligence
         WHERE {where_sql}
-        ORDER BY COALESCE(cvss_score, -1) DESC, COALESCE(epss_score, -1) DESC, published_date DESC
+        ORDER BY {order_sql}
         LIMIT :limit
     """
     with engine.connect() as connection:

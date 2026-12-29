@@ -14,6 +14,7 @@ from components.command_center import render_command_center_hero
 from components.security_overview import render_security_overview
 from components.theme import inject_command_center_theme
 from dashboard.queries import (
+    count_vulnerabilities,
     get_asset_matches,
     get_command_center_snapshot,
     get_dashboard_metrics,
@@ -47,8 +48,23 @@ NAV_ITEMS = [
 ]
 
 
+def _parse_float_param(raw: str | None, default: float, min_val: float, max_val: float) -> float:
+    try:
+        value = float(raw) if raw not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, min(max_val, value))
+
+
 def _render_sidebar() -> tuple[str, bool]:
-    """Render the dark left navigation sidebar matching the CYBERPULSE layout."""
+    """Render the dark left navigation sidebar with refresh-safe URL page persistence."""
+    if "active_page" not in st.session_state:
+        qp_page = st.query_params.get("page", "")
+        st.session_state["active_page"] = qp_page if qp_page in NAV_ITEMS else NAV_ITEMS[0]
+
+    def _sync_page_param() -> None:
+        st.query_params["page"] = st.session_state["active_page"]
+
     with st.sidebar:
         st.markdown(
             """
@@ -70,9 +86,13 @@ def _render_sidebar() -> tuple[str, bool]:
         selected = st.radio(
             "Navigation",
             NAV_ITEMS,
-            index=0,
+            key="active_page",
+            on_change=_sync_page_param,
             label_visibility="collapsed",
         )
+
+        if st.query_params.get("page") != selected:
+            st.query_params["page"] = selected
 
         st.markdown("<div style='height: 18px'></div>", unsafe_allow_html=True)
         auto_refresh = st.toggle("Live Auto-Refresh (30s)", value=True)
@@ -195,37 +215,150 @@ def _live_security_overview_fragment() -> None:
 
 def _render_vulnerability_explorer() -> None:
     st.title("Vulnerability Explorer")
-    st.caption("Search and filter real CVEs synced from NIST NVD, CISA KEV, and FIRST EPSS.")
+    st.caption(
+        "Search and filter real CVEs synced from NIST NVD, CISA KEV, and FIRST EPSS. "
+        "All filters persist in the URL across browser refreshes."
+    )
 
-    f1, f2, f3, f4 = st.columns([2.2, 1.5, 1, 1])
-    with f1:
-        term = st.text_input("Search CVE ID, vendor, product, or description", placeholder="e.g. CVE-2026, apache, cisco")
-    with f2:
-        severities = st.multiselect(
-            "Severity",
-            ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSPECIFIED"],
-            default=[],
-        )
-    with f3:
-        min_cvss = st.number_input("Min CVSS", min_value=0.0, max_value=10.0, value=0.0, step=0.5)
-    with f4:
-        min_epss = st.number_input("Min EPSS", min_value=0.0, max_value=1.0, value=0.0, step=0.05)
+    valid_severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSPECIFIED"]
+    valid_sorts = ["Highest CVSS", "Highest EPSS", "Newest Published", "Lowest CVSS"]
+    valid_limits = [100, 250, 500]
 
-    kev_only = st.checkbox("CISA KEV Listed Only", value=False)
+    # Restore missing widget state from URL query params so F5 refreshes and page switches keep all filters.
+    if "ve_term" not in st.session_state:
+        st.session_state["ve_term"] = st.query_params.get("q", "")
+    if "ve_sev" not in st.session_state:
+        raw_sev = st.query_params.get("sev", "")
+        st.session_state["ve_sev"] = [s for s in raw_sev.split(",") if s in valid_severities]
+    if "ve_cvss" not in st.session_state:
+        st.session_state["ve_cvss"] = _parse_float_param(st.query_params.get("cvss"), 0.0, 0.0, 10.0)
+    if "ve_epss" not in st.session_state:
+        st.session_state["ve_epss"] = _parse_float_param(st.query_params.get("epss"), 0.0, 0.0, 1.0)
+    if "ve_kev" not in st.session_state:
+        st.session_state["ve_kev"] = st.query_params.get("kev", "0") == "1"
+    if "ve_sort" not in st.session_state:
+        raw_sort = st.query_params.get("sort", "Highest CVSS")
+        st.session_state["ve_sort"] = raw_sort if raw_sort in valid_sorts else "Highest CVSS"
+    if "ve_limit" not in st.session_state:
+        try:
+            raw_limit = int(st.query_params.get("limit", "100"))
+        except ValueError:
+            raw_limit = 100
+        st.session_state["ve_limit"] = raw_limit if raw_limit in valid_limits else 100
+
+    def _clear_filters() -> None:
+        st.session_state["ve_term"] = ""
+        st.session_state["ve_sev"] = []
+        st.session_state["ve_cvss"] = 0.0
+        st.session_state["ve_epss"] = 0.0
+        st.session_state["ve_kev"] = False
+        st.session_state["ve_sort"] = "Highest CVSS"
+        st.session_state["ve_limit"] = 100
+        for param_key in ("q", "sev", "cvss", "epss", "kev", "sort", "limit"):
+            if param_key in st.query_params:
+                del st.query_params[param_key]
+
+    with st.container(border=True):
+        r1c1, r1c2, r1c3, r1c4 = st.columns([2.2, 1.6, 1.1, 0.8])
+        with r1c1:
+            term = st.text_input(
+                "Search CVE ID, vendor, product, or description",
+                placeholder="e.g. CVE-2026, apache, cisco",
+                key="ve_term",
+            )
+        with r1c2:
+            severities = st.multiselect(
+                "Severity",
+                valid_severities,
+                key="ve_sev",
+            )
+        with r1c3:
+            sort_by = st.selectbox("Sort By", valid_sorts, key="ve_sort")
+        with r1c4:
+            limit = st.selectbox("Max Rows", valid_limits, key="ve_limit")
+
+        r2c1, r2c2, r2c3, r2c4 = st.columns([1.6, 1.6, 1.1, 0.7])
+        with r2c1:
+            min_cvss = st.slider(
+                "Min CVSS Score",
+                min_value=0.0,
+                max_value=10.0,
+                step=0.1,
+                format="%.1f",
+                key="ve_cvss",
+            )
+        with r2c2:
+            min_epss = st.slider(
+                "Min EPSS Probability",
+                min_value=0.0,
+                max_value=1.0,
+                step=0.01,
+                format="%.2f",
+                key="ve_epss",
+            )
+        with r2c3:
+            st.markdown("<div style='height: 22px'></div>", unsafe_allow_html=True)
+            kev_only = st.checkbox("CISA KEV Listed Only", key="ve_kev")
+        with r2c4:
+            st.markdown("<div style='height: 18px'></div>", unsafe_allow_html=True)
+            st.button("Reset Filters", on_click=_clear_filters, width="stretch")
+
+    # Persist all current filter values into URL query parameters so refresh keeps them.
+    desired_params = {
+        "page": "Vulnerability Explorer",
+        "q": term.strip(),
+        "sev": ",".join(severities),
+        "cvss": f"{min_cvss:.1f}" if min_cvss > 0 else "",
+        "epss": f"{min_epss:.2f}" if min_epss > 0 else "",
+        "kev": "1" if kev_only else "",
+        "sort": sort_by if sort_by != "Highest CVSS" else "",
+        "limit": str(limit) if limit != 100 else "",
+    }
+    for k, v in desired_params.items():
+        if v:
+            if st.query_params.get(k) != v:
+                st.query_params[k] = v
+        elif k in st.query_params:
+            del st.query_params[k]
+
+    total_matches = count_vulnerabilities(
+        search_term=term,
+        severities=severities or None,
+        kev_only=kev_only,
+        min_cvss=min_cvss,
+        min_epss=min_epss,
+    )
     df = search_vulnerabilities(
         search_term=term,
         severities=severities or None,
         kev_only=kev_only,
         min_cvss=min_cvss,
         min_epss=min_epss,
-        limit=100,
+        limit=limit,
+        sort_by=sort_by,
     )
 
-    st.caption(f"Showing {len(df)} matching records (max 100 per query).")
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total Matching CVEs", f"{total_matches:,}")
+    k2.metric("Rows Displayed", f"{len(df):,}")
+    k3.metric("Min CVSS Filter", f"{min_cvss:.1f}" if min_cvss > 0 else "Any")
+    k4.metric("Min EPSS Filter", f"{min_epss * 100:.0f}%" if min_epss > 0 else "Any")
+
     if not df.empty:
-        st.dataframe(df, width="stretch", hide_index=True)
+        st.dataframe(
+            df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "cvss_score": st.column_config.NumberColumn("CVSS", format="%.1f"),
+                "epss_score": st.column_config.NumberColumn("EPSS", format="%.5f"),
+                "percentile": st.column_config.NumberColumn("Percentile", format="%.4f"),
+                "is_kev": st.column_config.CheckboxColumn("KEV"),
+                "source_url": st.column_config.LinkColumn("NVD Link", display_text="Open"),
+            },
+        )
     else:
-        st.info("No vulnerabilities match the selected filters.")
+        st.info("No vulnerabilities match the selected filters. Try lowering Min CVSS / Min EPSS or clearing filters.")
 
 
 def _render_epss_view() -> None:
