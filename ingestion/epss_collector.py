@@ -1,15 +1,22 @@
 
+import os
 import requests
 import gzip
 import csv
 import io
 
 from datetime import date
+from dotenv import load_dotenv
 from sqlalchemy import text
 
 from database.connection import engine
 
-EPSS_CSV_URL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+load_dotenv()
+
+EPSS_CSV_URL = os.getenv("EPSS_CSV_URL")
+
+if not EPSS_CSV_URL:
+    raise ValueError("Please configure EPSS_CSV_URL in .env")
 
 
 def fetch_epss_scores():

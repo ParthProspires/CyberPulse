@@ -1,13 +1,19 @@
 
+import os
 import time
 import requests
 from datetime import datetime, timezone
+from dotenv import load_dotenv
 from sqlalchemy import text
 
 from database.connection import engine
 
+load_dotenv()
 
-NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+NVD_API_URL = os.getenv("NVD_API_URL")
+
+if not NVD_API_URL:
+    raise ValueError("Please configure NVD_API_URL in .env")
 
 RESULTS_PER_PAGE = 2000
 MAX_RECORDS = 6000

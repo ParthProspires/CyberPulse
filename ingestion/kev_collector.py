@@ -1,13 +1,17 @@
 
+import os
 import requests
+from dotenv import load_dotenv
 from sqlalchemy import text
 
 from database.connection import engine
 
-KEV_API_URL = (
-    "https://www.cisa.gov/sites/default/files/feeds/"
-    "known_exploited_vulnerabilities.json"
-)
+load_dotenv()
+
+KEV_API_URL = os.getenv("KEV_API_URL")
+
+if not KEV_API_URL:
+    raise ValueError("Please configure KEV_API_URL in .env")
 
 
 def fetch_kev_records():

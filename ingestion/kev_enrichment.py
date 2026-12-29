@@ -1,12 +1,19 @@
 
+import os
 import time
 import requests
+from dotenv import load_dotenv
 
 from sqlalchemy import text
 from database.connection import engine
 from ingestion.nvd_collector import save_vulnerabilities
 
-NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+load_dotenv()
+
+NVD_API_URL = os.getenv("NVD_API_URL")
+
+if not NVD_API_URL:
+    raise ValueError("Please configure NVD_API_URL in .env")
 
 
 def get_missing_kev_ids(limit=10):
