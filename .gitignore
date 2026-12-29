@@ -9,5 +9,8 @@ __pycache__/
 # IDE
 .vscode/
 
-# Generated files
+# Generated files & caches
 data/exports/
+data/logs/
+data/epss_snapshots/
+.pytest_cache/
