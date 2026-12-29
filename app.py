@@ -11,7 +11,9 @@ import plotly.express as px
 import streamlit as st
 
 from components.command_center import render_command_center_hero
+from components.risk_forecast import render_risk_posture_forecast
 from components.security_overview import render_security_overview
+from components.software_inventory import render_software_inventory
 from components.theme import inject_command_center_theme
 from dashboard.queries import (
     count_vulnerabilities,
@@ -40,6 +42,8 @@ inject_command_center_theme()
 NAV_ITEMS = [
     "Command Center",
     "Security Overview",
+    "Software Inventory",
+    "Risk & Forecast",
     "Vulnerability Explorer",
     "EPSS Intelligence",
     "KEV Intelligence",
@@ -492,6 +496,10 @@ def main() -> None:
                 _live_security_overview_fragment()
             else:
                 render_security_overview(get_security_overview_data())
+        elif selected_page == "Software Inventory":
+            render_software_inventory()
+        elif selected_page == "Risk & Forecast":
+            render_risk_posture_forecast()
         elif selected_page == "Vulnerability Explorer":
             _render_vulnerability_explorer()
         elif selected_page == "EPSS Intelligence":

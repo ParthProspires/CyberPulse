@@ -660,3 +660,362 @@ def get_security_overview_data():
         "risk_scored": int(risk_scored),
         "missing_epss": int(missing_epss),
     }
+
+
+def _sync_legacy_matches_to_normalized() -> int:
+    """Copy latest asset_vulnerability_matches rows into asset_vulnerabilities safely."""
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM asset_vulnerabilities"))
+        result = connection.execute(
+            text(
+                """
+                INSERT INTO asset_vulnerabilities (
+                    asset_id,
+                    cve_id,
+                    match_status,
+                    match_confidence,
+                    evidence_count,
+                    match_reason,
+                    evidence_details,
+                    matcher_version,
+                    evaluated_at
+                )
+                SELECT
+                    a.asset_id,
+                    m.cve_id,
+                    CASE
+                        WHEN m.match_status = 'candidate_match' THEN 'confirmed'
+                        WHEN m.match_status = 'needs_review' THEN 'possible'
+                        ELSE 'unmatched'
+                    END,
+                    CASE
+                        WHEN m.match_status = 'candidate_match' THEN 100.00
+                        WHEN m.match_status = 'needs_review' THEN 50.00
+                        ELSE 0.00
+                    END,
+                    m.evidence_count,
+                    m.match_reason,
+                    m.evidence_details,
+                    m.matcher_version,
+                    m.evaluated_at
+                FROM asset_vulnerability_matches m
+                INNER JOIN assets a ON a.legacy_asset_id = m.asset_id
+                """
+            )
+        )
+        return int(result.rowcount or 0)
+
+
+def run_live_cve_scan() -> int:
+    """Run the real CPE matcher against MySQL and sync results to asset_vulnerabilities."""
+    from matching.cpe_matcher import find_matches
+
+    find_matches()
+    return _sync_legacy_matches_to_normalized()
+
+
+def get_software_inventory_data(
+    search_term: str = "",
+    environment: str = "All",
+    status_filter: str = "All",
+):
+    """Return real-world software inventory KPIs, filtered asset rows, and open CVE matches."""
+    with engine.connect() as connection:
+        envs = [
+            row[0]
+            for row in connection.execute(
+                text(
+                    """
+                    SELECT DISTINCT COALESCE(NULLIF(environment, ''), 'Unspecified') AS env
+                    FROM assets
+                    ORDER BY env
+                    """
+                )
+            ).fetchall()
+        ]
+
+        full_df = pd.read_sql(
+            text(
+                """
+                SELECT
+                    a.asset_id,
+                    a.asset_name,
+                    COALESCE(NULLIF(a.vendor, ''), 'Unknown') AS vendor,
+                    a.product,
+                    COALESCE(NULLIF(a.version, ''), '—') AS version,
+                    COALESCE(NULLIF(a.asset_type, ''), 'Software') AS asset_type,
+                    COALESCE(NULLIF(a.criticality, ''), 'Medium') AS criticality,
+                    COALESCE(NULLIF(a.exposure, ''), 'Unknown') AS exposure,
+                    COALESCE(NULLIF(a.environment, ''), 'Unspecified') AS environment,
+                    a.is_demo,
+                    o.org_name,
+                    COUNT(DISTINCT av.cve_id) AS cve_count,
+                    SUM(CASE WHEN UPPER(v.severity) = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_cves,
+                    SUM(CASE WHEN UPPER(v.severity) = 'HIGH' THEN 1 ELSE 0 END) AS high_cves,
+                    MAX(ra.overall_risk_score) AS max_risk_score
+                FROM assets a
+                INNER JOIN organizations o ON a.org_id = o.org_id
+                LEFT JOIN asset_vulnerabilities av ON a.asset_id = av.asset_id
+                LEFT JOIN vulnerabilities v ON av.cve_id = v.cve_id
+                LEFT JOIN risk_assessments ra ON av.match_id = ra.match_id
+                GROUP BY
+                    a.asset_id, a.asset_name, a.vendor, a.product, a.version,
+                    a.asset_type, a.criticality, a.exposure, a.environment,
+                    a.is_demo, o.org_name
+                ORDER BY cve_count DESC, critical_cves DESC, high_cves DESC, a.asset_name ASC
+                """
+            ),
+            connection,
+        )
+
+        open_matches_df = pd.read_sql(
+            text(
+                """
+                SELECT
+                    a.asset_name,
+                    a.vendor,
+                    a.product,
+                    a.version,
+                    av.cve_id,
+                    COALESCE(UPPER(v.severity), 'UNSPECIFIED') AS severity,
+                    v.cvss_score,
+                    av.match_status,
+                    av.evidence_count,
+                    av.match_reason,
+                    v.source_url
+                FROM asset_vulnerabilities av
+                INNER JOIN assets a ON av.asset_id = a.asset_id
+                INNER JOIN vulnerabilities v ON av.cve_id = v.cve_id
+                ORDER BY
+                    CASE COALESCE(UPPER(v.severity), 'UNSPECIFIED')
+                        WHEN 'CRITICAL' THEN 0
+                        WHEN 'HIGH' THEN 1
+                        WHEN 'MEDIUM' THEN 2
+                        WHEN 'LOW' THEN 3
+                        ELSE 4
+                    END,
+                    COALESCE(v.cvss_score, -1) DESC,
+                    a.asset_name ASC
+                """
+            ),
+            connection,
+        )
+
+    total_software = int(len(full_df))
+    total_envs = int(len(envs))
+    vulnerable_software = int((full_df["cve_count"] > 0).sum()) if not full_df.empty else 0
+    total_crit = int(open_matches_df["severity"].eq("CRITICAL").sum()) if not open_matches_df.empty else 0
+    total_high = int(open_matches_df["severity"].eq("HIGH").sum()) if not open_matches_df.empty else 0
+    total_open_cves = int(len(open_matches_df))
+
+    filtered = full_df.copy()
+    term = (search_term or "").strip().lower()
+    if term and not filtered.empty:
+        mask = (
+            filtered["asset_name"].str.lower().str.contains(term, na=False, regex=False)
+            | filtered["vendor"].str.lower().str.contains(term, na=False, regex=False)
+            | filtered["product"].str.lower().str.contains(term, na=False, regex=False)
+            | filtered["version"].str.lower().str.contains(term, na=False, regex=False)
+        )
+        filtered = filtered[mask]
+
+    if environment and environment != "All" and not filtered.empty:
+        filtered = filtered[filtered["environment"] == environment]
+
+    if status_filter == "Matched / Under Review" and not filtered.empty:
+        filtered = filtered[filtered["cve_count"] > 0]
+    elif status_filter == "Unmatched" and not filtered.empty:
+        filtered = filtered[filtered["cve_count"] == 0]
+
+    return {
+        "kpis": {
+            "total_software": total_software,
+            "total_envs": total_envs,
+            "vulnerable_software": vulnerable_software,
+            "critical_cves": total_crit,
+            "high_cves": total_high,
+            "total_open_cves": total_open_cves,
+        },
+        "environments": envs,
+        "inventory": filtered.reset_index(drop=True),
+        "open_matches": open_matches_df,
+    }
+
+
+def add_organization_asset(
+    asset_name: str,
+    vendor: str,
+    product: str,
+    version: str,
+    asset_type: str = "Application",
+    criticality: str = "Medium",
+    exposure: str = "Internal",
+    environment: str = "Production",
+) -> None:
+    """Insert a real user-supplied software asset into MySQL (is_demo = 0)."""
+    clean_name = asset_name.strip()
+    clean_vendor = vendor.strip()
+    clean_product = product.strip()
+    clean_version = version.strip()
+    if not clean_name or not clean_product:
+        raise ValueError("Asset Name and Product are required.")
+
+    valid_crit = {"Critical", "High", "Medium", "Low"}
+    norm_crit = criticality.strip().title()
+    if norm_crit not in valid_crit:
+        raise ValueError(f"Criticality must be one of {sorted(valid_crit)}.")
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT IGNORE INTO organizations (org_name, industry, description, is_demo)
+                VALUES ('Organization Inventory', 'User Provided', 'Real software assets added by the user.', 0)
+                """
+            )
+        )
+        org_id = connection.execute(
+            text("SELECT org_id FROM organizations WHERE org_name = 'Organization Inventory' LIMIT 1")
+        ).scalar()
+
+        legacy_res = connection.execute(
+            text(
+                """
+                INSERT INTO organization_assets (
+                    asset_name, vendor, product, version, asset_type, criticality, exposure, environment
+                )
+                VALUES (
+                    :asset_name, :vendor, :product, :version, :asset_type, :criticality, :exposure, :environment
+                )
+                """
+            ),
+            {
+                "asset_name": clean_name,
+                "vendor": clean_vendor or None,
+                "product": clean_product,
+                "version": clean_version or None,
+                "asset_type": asset_type.strip() or "Application",
+                "criticality": norm_crit,
+                "exposure": exposure.strip() or "Internal",
+                "environment": environment.strip() or "Production",
+            },
+        )
+        legacy_id = legacy_res.lastrowid
+
+        connection.execute(
+            text(
+                """
+                INSERT INTO assets (
+                    org_id, legacy_asset_id, asset_name, vendor, product, version,
+                    asset_type, criticality, exposure, environment, is_demo
+                )
+                VALUES (
+                    :org_id, :legacy_asset_id, :asset_name, :vendor, :product, :version,
+                    :asset_type, :criticality, :exposure, :environment, 0
+                )
+                """
+            ),
+            {
+                "org_id": org_id,
+                "legacy_asset_id": legacy_id,
+                "asset_name": clean_name,
+                "vendor": clean_vendor or None,
+                "product": clean_product,
+                "version": clean_version or None,
+                "asset_type": asset_type.strip() or "Application",
+                "criticality": norm_crit,
+                "exposure": exposure.strip() or "Internal",
+                "environment": environment.strip() or "Production",
+            },
+        )
+
+
+def get_forecast_filter_options():
+    """Return real vendor and severity filter options for Risk Posture & Forecast."""
+    with engine.connect() as connection:
+        kev_vendors = [
+            row[0]
+            for row in connection.execute(
+                text(
+                    """
+                    SELECT DISTINCT vendor_project
+                    FROM kev_records
+                    WHERE vendor_project IS NOT NULL AND vendor_project <> ''
+                    ORDER BY vendor_project
+                    """
+                )
+            ).fetchall()
+        ]
+        severities = [
+            row[0]
+            for row in connection.execute(
+                text(
+                    """
+                    SELECT DISTINCT UPPER(severity) AS sev
+                    FROM vulnerabilities
+                    WHERE severity IS NOT NULL AND severity <> ''
+                    ORDER BY sev
+                    """
+                )
+            ).fetchall()
+        ]
+    return {"kev_vendors": kev_vendors, "severities": severities}
+
+
+def get_risk_posture_timeseries(
+    dataset: str = "CISA KEV Additions (2021–2026)",
+    months_window: int | None = 12,
+    vendor: str = "All",
+    severity: str = "All",
+):
+    """Return real monthly time-series data for the Risk Posture & Forecast chart."""
+    params: dict = {}
+
+    if dataset == "CISA KEV Additions (2021–2026)":
+        clauses = ["k.date_added IS NOT NULL"]
+        if vendor and vendor != "All":
+            clauses.append("k.vendor_project = :vendor")
+            params["vendor"] = vendor
+        where_sql = " AND ".join(clauses)
+        query = f"""
+            SELECT
+                DATE_FORMAT(k.date_added, '%Y-%m') AS month,
+                SUM(CASE WHEN k.known_ransomware_campaign_use = 'Known' THEN 1 ELSE 0 END) AS primary_metric,
+                COUNT(*) AS secondary_metric
+            FROM kev_records k
+            WHERE {where_sql}
+            GROUP BY month
+            ORDER BY month
+        """
+    else:
+        clauses = ["published_date IS NOT NULL"]
+        if severity and severity != "All":
+            clauses.append("UPPER(severity) = :severity")
+            params["severity"] = severity.upper()
+        where_sql = " AND ".join(clauses)
+        query = f"""
+            SELECT
+                DATE_FORMAT(published_date, '%Y-%m') AS month,
+                AVG(cvss_score) AS primary_metric,
+                COUNT(*) AS secondary_metric
+            FROM vulnerabilities
+            WHERE {where_sql}
+            GROUP BY month
+            ORDER BY month
+        """
+
+    with engine.connect() as connection:
+        df = pd.read_sql(text(query), connection, params=params)
+
+    if df.empty:
+        return df
+
+    df["primary_metric"] = pd.to_numeric(df["primary_metric"], errors="coerce")
+    df["secondary_metric"] = pd.to_numeric(df["secondary_metric"], errors="coerce").fillna(0)
+    if dataset != "CISA KEV Additions (2021–2026)":
+        df = df.dropna(subset=["primary_metric"])
+
+    if months_window and len(df) > months_window:
+        df = df.tail(months_window).reset_index(drop=True)
+
+    return df.reset_index(drop=True)
