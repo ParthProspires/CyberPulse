@@ -1019,3 +1019,110 @@ def get_risk_posture_timeseries(
         df = df.tail(months_window).reset_index(drop=True)
 
     return df.reset_index(drop=True)
+
+
+def get_risk_scenarios_data():
+    """Return real-world vulnerability and asset-match datasets for Risk Scenarios."""
+    with engine.connect() as connection:
+        epss_dates = [
+            str(r[0])
+            for r in connection.execute(
+                text(
+                    """
+                    SELECT DISTINCT score_date
+                    FROM epss_history
+                    ORDER BY score_date DESC
+                    LIMIT 10
+                    """
+                )
+            ).fetchall()
+        ]
+
+        all_df = pd.read_sql(
+            text(
+                """
+                SELECT
+                    u.cve_id,
+                    u.cvss_score,
+                    COALESCE(UPPER(u.severity), 'UNSPECIFIED') AS severity,
+                    u.epss_score,
+                    u.percentile,
+                    u.is_kev,
+                    COALESCE(NULLIF(u.known_ransomware_campaign_use, ''), 'Unknown') AS ransomware_use,
+                    COALESCE(NULLIF(u.vendor_project, ''), '') AS vendor_project,
+                    COALESCE(NULLIF(u.product, ''), '') AS product,
+                    LEFT(COALESCE(u.description, ''), 120) AS summary,
+                    u.source_url,
+                    u.epss_score_date,
+                    COALESCE(m.match_cnt, 0) AS asset_match_count
+                FROM unified_vulnerability_intelligence u
+                LEFT JOIN (
+                    SELECT cve_id, COUNT(*) AS match_cnt
+                    FROM asset_vulnerabilities
+                    GROUP BY cve_id
+                ) m ON u.cve_id = m.cve_id
+                WHERE u.cvss_score IS NOT NULL
+                  AND u.epss_score IS NOT NULL
+                ORDER BY u.epss_score DESC, u.cvss_score DESC
+                """
+            ),
+            connection,
+        )
+
+        asset_matches_df = pd.read_sql(
+            text(
+                """
+                SELECT
+                    a.asset_name,
+                    a.vendor,
+                    a.product,
+                    a.version,
+                    a.criticality,
+                    a.exposure,
+                    a.is_demo,
+                    av.cve_id,
+                    av.match_status,
+                    COALESCE(av.match_confidence, 50.0) AS match_confidence,
+                    u.cvss_score,
+                    u.epss_score,
+                    u.percentile,
+                    u.is_kev,
+                    LEFT(COALESCE(u.description, ''), 120) AS summary,
+                    u.source_url
+                FROM asset_vulnerabilities av
+                INNER JOIN assets a ON av.asset_id = a.asset_id
+                INNER JOIN unified_vulnerability_intelligence u ON av.cve_id = u.cve_id
+                WHERE u.cvss_score IS NOT NULL
+                  AND u.epss_score IS NOT NULL
+                ORDER BY u.epss_score DESC, u.cvss_score DESC
+                """
+            ),
+            connection,
+        )
+
+    if not all_df.empty:
+        all_df["cvss_score"] = pd.to_numeric(all_df["cvss_score"], errors="coerce")
+        all_df["epss_score"] = pd.to_numeric(all_df["epss_score"], errors="coerce")
+        all_df["percentile"] = pd.to_numeric(all_df["percentile"], errors="coerce")
+
+    if not asset_matches_df.empty:
+        asset_matches_df["cvss_score"] = pd.to_numeric(asset_matches_df["cvss_score"], errors="coerce")
+        asset_matches_df["epss_score"] = pd.to_numeric(asset_matches_df["epss_score"], errors="coerce")
+        asset_matches_df["match_confidence"] = pd.to_numeric(
+            asset_matches_df["match_confidence"], errors="coerce"
+        ).fillna(50.0)
+
+    counts = {
+        "all": int(len(all_df)),
+        "kev": int((all_df["is_kev"] == 1).sum()) if not all_df.empty else 0,
+        "ransomware": int((all_df["ransomware_use"] == "Known").sum()) if not all_df.empty else 0,
+        "high_epss": int((all_df["epss_score"] >= 0.5).sum()) if not all_df.empty else 0,
+        "asset_matches": int(len(asset_matches_df)),
+    }
+
+    return {
+        "all": all_df,
+        "asset_matches": asset_matches_df,
+        "counts": counts,
+        "epss_dates": epss_dates,
+    }

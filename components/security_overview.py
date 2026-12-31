@@ -16,10 +16,12 @@ import html
 import plotly.graph_objects as go
 import streamlit as st
 
+from components.theme import render_html
+
 
 def _inject_overview_styles() -> None:
     """Apply dark bento-card styles scoped cleanly for the Security Overview page."""
-    st.markdown(
+    render_html(
         """
         <style>
         .so-kpi-grid {
@@ -246,8 +248,7 @@ def _inject_overview_styles() -> None:
             flex-shrink: 0;
         }
         </style>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
@@ -338,7 +339,7 @@ def render_security_overview(data: dict) -> None:
     demo_note = " · Demo" if snap.get("demo_org_active") else ""
 
     # ---- Top Row: 6 KPI Cards ----
-    st.markdown(
+    render_html(
         f"""
         <div class="so-kpi-grid">
           <div class="so-kpi">
@@ -384,8 +385,7 @@ def render_security_overview(data: dict) -> None:
             </div>
           </div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
     # ---- Row 2: 3 Bento Columns (28% / 44% / 28%) ----
@@ -394,10 +394,9 @@ def render_security_overview(data: dict) -> None:
     # LEFT COLUMN: Severity Donut + KEV Trend Area Chart
     with col_l:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">CVEs by Severity</div>'
-                '<span class="so-card-tag">NIST NVD</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">NIST NVD</span></div>'
             )
             dl, dr = st.columns([1.1, 1.0])
             sev_labels = ["Critical", "High", "Medium", "Low", "Unscored"]
@@ -419,13 +418,12 @@ def render_security_overview(data: dict) -> None:
                         f'</div>'
                     )
                 legend_html.append("</div>")
-                st.markdown("".join(legend_html), unsafe_allow_html=True)
+                render_html("".join(legend_html))
 
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">KEV Additions Over Time</div>'
-                '<span class="so-card-tag">Monthly</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">Monthly</span></div>'
             )
             kt = data["kev_trend"]
             if not kt.empty:
@@ -469,10 +467,9 @@ def render_security_overview(data: dict) -> None:
     # CENTER COLUMN: Real Vendor Concentration (no fake geo map) + Active KEV Table
     with col_c:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">Exploited Vendor Concentration (CISA KEV)</div>'
-                '<span class="so-card-tag">No Geo Fabrication</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">No Geo Fabrication</span></div>'
             )
             vd = data["vendors"]
             if not vd.empty:
@@ -515,10 +512,9 @@ def render_security_overview(data: dict) -> None:
                 st.info("No KEV vendor data available.")
 
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">Recent Exploited Threats (CISA KEV)</div>'
-                '<span class="so-card-tag">Live Feed</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">Live Feed</span></div>'
             )
             rk = data["recent_kev"]
             if not rk.empty:
@@ -539,11 +535,10 @@ def render_security_overview(data: dict) -> None:
                         f"<td>{html.escape(str(row['due_date'] or '—'))}</td>"
                         f"</tr>"
                     )
-                st.markdown(
+                render_html(
                     "<table class='so-table'><thead><tr>"
                     "<th>CVE ID</th><th>Vendor</th><th>Product</th><th>Ransomware</th><th>Added</th><th>Due Date</th>"
-                    "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>",
-                    unsafe_allow_html=True,
+                    "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>"
                 )
             else:
                 st.info("No KEV records found.")
@@ -551,10 +546,9 @@ def render_security_overview(data: dict) -> None:
     # RIGHT COLUMN: Critical/High Feed + Data-Driven Insights + High-EPSS Feed
     with col_r:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">Priority Critical &amp; High CVEs</div>'
-                '<span class="so-card-tag">Top EPSS</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">Top EPSS</span></div>'
             )
             cf = data["crit_high_feed"]
             items_html = []
@@ -576,18 +570,17 @@ def render_security_overview(data: dict) -> None:
                     </div>
                     """
                 )
-            st.markdown("".join(items_html), unsafe_allow_html=True)
+            render_html("".join(items_html))
 
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">Computed Data Insights</div>'
-                '<span class="so-card-tag">SQL Derived</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">SQL Derived</span></div>'
             )
             kev_gap = int(data["kev_not_in_nvd"])
             missing_cvss = int(snap["missing_cvss"])
             missing_epss = int(data["missing_epss"])
-            st.markdown(
+            render_html(
                 f"""
                 <div class="so-insight crit">
                   <div class="so-insight-t"><span>KEV enrichment gap</span><span class="so-pill pill-crit">{kev_gap:,} CVEs</span></div>
@@ -601,8 +594,7 @@ def render_security_overview(data: dict) -> None:
                   <div class="so-insight-t"><span>Missing score transparency</span><span class="so-pill pill-med">{missing_cvss:,} / {missing_epss:,}</span></div>
                   <div class="so-insight-b">{missing_cvss:,} CVEs lack CVSS and {missing_epss:,} lack EPSS. Missing scores are kept NULL (never zeroed).</div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
     # ---- Row 3: Top Vulnerabilities | Asset Match Status | Organization Assets | High-EPSS Feed ----
@@ -610,10 +602,9 @@ def render_security_overview(data: dict) -> None:
 
     with b1:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">Top Vulnerabilities</div>'
-                '<span class="so-card-tag">CVSS &amp; EPSS</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">CVSS &amp; EPSS</span></div>'
             )
             tv = data["top_vulns"]
             rows_html = []
@@ -629,18 +620,16 @@ def render_security_overview(data: dict) -> None:
                     f"<td>{kev_pill}</td>"
                     f"</tr>"
                 )
-            st.markdown(
+            render_html(
                 "<table class='so-table'><thead><tr>"
                 "<th>CVE ID</th><th>CVSS</th><th>EPSS</th><th>Severity</th><th>KEV</th>"
-                "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>",
-                unsafe_allow_html=True,
+                "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>"
             )
 
     with b2:
         with st.container(border=True):
-            st.markdown(
-                '<div class="so-card-hdr"><div class="so-card-title">Asset Match Status</div></div>',
-                unsafe_allow_html=True,
+            render_html(
+                '<div class="so-card-hdr"><div class="so-card-title">Asset Match Status</div></div>'
             )
             m_labels = ["Confirmed", "Possible", "Unmatched Assets"]
             m_vals = [confirmed_m, possible_m, unmatched_assets]
@@ -649,23 +638,21 @@ def render_security_overview(data: dict) -> None:
                 _donut_figure(m_labels, m_vals, m_cols, str(confirmed_m + possible_m), "Matches", height=168),
                 width="stretch",
             )
-            st.markdown(
+            render_html(
                 f"""
                 <div class="so-legend" style="padding-top:2px;">
                   <div class="so-leg-row"><span class="so-leg-left"><span class="so-dot" style="background:#ef4444;"></span>Confirmed</span><span class="so-leg-val">{confirmed_m}</span></div>
                   <div class="so-leg-row"><span class="so-leg-left"><span class="so-dot" style="background:#eab308;"></span>Possible (Review)</span><span class="so-leg-val">{possible_m}</span></div>
                   <div class="so-leg-row"><span class="so-leg-left"><span class="so-dot" style="background:#3b82f6;"></span>Unmatched Assets</span><span class="so-leg-val">{unmatched_assets}</span></div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
     with b3:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 f'<div class="so-card-hdr"><div class="so-card-title">Assets Tracked</div>'
-                f'<span class="so-card-tag">{"Demo Inventory" if snap.get("demo_org_active") else "Live"}</span></div>',
-                unsafe_allow_html=True,
+                f'<span class="so-card-tag">{"Demo Inventory" if snap.get("demo_org_active") else "Live"}</span></div>'
             )
             adf = data["assets"]
             rows_html = []
@@ -679,19 +666,17 @@ def render_security_overview(data: dict) -> None:
                     f"<td>{int(row['match_count'])}</td>"
                     f"</tr>"
                 )
-            st.markdown(
+            render_html(
                 "<table class='so-table'><thead><tr>"
                 "<th>Asset</th><th>Ver</th><th>Crit</th><th>Hits</th>"
-                "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>",
-                unsafe_allow_html=True,
+                "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>"
             )
 
     with b4:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">High-EPSS Feed</div>'
-                '<span class="so-card-tag">30-Day Est.</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">30-Day Est.</span></div>'
             )
             ef = data["epss_feed"]
             ef_html = []
@@ -709,17 +694,16 @@ def render_security_overview(data: dict) -> None:
                     </div>
                     """
                 )
-            st.markdown("".join(ef_html), unsafe_allow_html=True)
+            render_html("".join(ef_html))
 
     # ---- Row 4: Recent Activity Table + CYBERPULSE Intelligence Pipeline ----
     r4_l, r4_r = st.columns([1.28, 1.0], gap="medium")
 
     with r4_l:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">Recent NVD &amp; KEV Database Activity</div>'
-                '<span class="so-card-tag">Latest Modified</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">Latest Modified</span></div>'
             )
             act = data["activity"]
             if not act.empty:
@@ -737,21 +721,19 @@ def render_security_overview(data: dict) -> None:
                         f"<td>{_sev_pill(row['severity'])}</td>"
                         f"</tr>"
                     )
-                st.markdown(
+                render_html(
                     "<table class='so-table'><thead><tr>"
                     "<th>Modified (UTC)</th><th>CVE ID</th><th>Source</th><th>Product</th><th>CVSS</th><th>Severity</th>"
-                    "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>",
-                    unsafe_allow_html=True,
+                    "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table>"
                 )
 
     with r4_r:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="so-card-hdr"><div class="so-card-title">CYBERPULSE Intelligence Pipeline</div>'
-                '<span class="so-card-tag">Live Counts</span></div>',
-                unsafe_allow_html=True,
+                '<span class="so-card-tag">Live Counts</span></div>'
             )
-            st.markdown(
+            render_html(
                 f"""
                 <div class="so-pipe">
                   <div class="so-stage">
@@ -790,7 +772,6 @@ def render_security_overview(data: dict) -> None:
                     <div class="so-stage-sub">Prioritize</div>
                   </div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
             st.caption("Stages reflect live MySQL counts. Risk scoring runs once matches are confirmed with complete CVSS & EPSS data.")

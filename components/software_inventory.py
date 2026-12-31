@@ -17,6 +17,8 @@ import html
 import pandas as pd
 import streamlit as st
 
+from components.theme import render_html
+
 from dashboard.queries import (
     add_organization_asset,
     get_software_inventory_data,
@@ -28,7 +30,7 @@ MAX_CSV_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
 def _inject_inventory_styles() -> None:
-    st.markdown(
+    render_html(
         """
         <style>
         .inv-kpi-grid {
@@ -166,8 +168,7 @@ def _inject_inventory_styles() -> None:
             color: #64748b;
         }
         </style>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
@@ -193,30 +194,29 @@ def render_software_inventory() -> None:
     h_left, h_scan, h_refresh = st.columns([5.2, 1.35, 1.15])
     kpis = base["kpis"]
     with h_left:
-        st.markdown(
+        render_html(
             f"""
             <h1 style="margin:0;padding:0;font-size:1.75rem;">Software Inventory</h1>
             <div style="color:#8b98b8;font-size:0.86rem;margin-top:3px;">
               {kpis['total_software']:,} software assets across {kpis['total_envs']:,} environment(s)
               &mdash; {kpis['vulnerable_software']:,} with matched CVE records requiring review
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
     with h_scan:
-        st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+        render_html("<div style='height:8px'></div>")
         if st.button("🛡️ Scan CVEs", type="primary", width="stretch"):
             with st.spinner("Running real CPE matcher against NVD records..."):
                 synced = run_live_cve_scan()
             st.success(f"CPE scan completed — {synced:,} match record(s) updated.")
             st.rerun()
     with h_refresh:
-        st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+        render_html("<div style='height:8px'></div>")
         if st.button("↻ Refresh", key="inv_refresh_btn", width="stretch"):
             st.rerun()
 
     # ---- 4 KPI Cards ----
-    st.markdown(
+    render_html(
         f"""
         <div class="inv-kpi-grid">
           <div class="inv-kpi">
@@ -239,8 +239,7 @@ def render_software_inventory() -> None:
             <div class="inv-kpi-lbl">Critical + High Matched CVEs</div>
           </div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
     # ---- Expandable Open CVEs Banner ----
@@ -360,12 +359,11 @@ def render_software_inventory() -> None:
                 "</tr>"
             )
 
-        st.markdown(
+        render_html(
             "<div class='inv-table-wrap'><table class='inv-table'><thead><tr>"
             "<th>Software / Asset</th><th>Version</th><th>Vendor</th><th>Environment</th>"
             "<th>Source</th><th>CVEs</th><th>Risk</th><th>Action</th>"
-            "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table></div>",
-            unsafe_allow_html=True,
+            "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table></div>"
         )
     else:
         st.info("No software assets match your current search or filter.")

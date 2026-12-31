@@ -5,9 +5,15 @@ from __future__ import annotations
 import streamlit as st
 
 
+def render_html(markup: str) -> None:
+    """Render raw HTML without Markdown treating indented lines as code blocks."""
+    cleaned = "\n".join(line.lstrip() for line in markup.splitlines() if line.strip())
+    st.markdown(cleaned, unsafe_allow_html=True)
+
+
 def inject_command_center_theme() -> None:
     """Apply deep obsidian navy styling, glassy cards, and custom sidebar navigation."""
-    st.markdown(
+    render_html(
         """
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
@@ -119,8 +125,9 @@ def inject_command_center_theme() -> None:
             box-shadow: 0 0 20px rgba(37, 99, 235, 0.18);
             color: #f8fafc !important;
         }
-        section[data-testid="stSidebar"] div[data-testid="stRadio"] label > div:first-child {
-            display: none;
+        section[data-testid="stSidebar"] div[data-testid="stRadio"] label > div:first-child,
+        section[data-testid="stSidebar"] div[data-testid="stRadio"] input[type="radio"] {
+            display: none !important;
         }
         section[data-testid="stSidebar"] div[data-testid="stRadio"] p {
             font-size: 0.90rem;
@@ -261,6 +268,5 @@ def inject_command_center_theme() -> None:
             overflow: hidden;
         }
         </style>
-        """,
-        unsafe_allow_html=True,
+        """
     )

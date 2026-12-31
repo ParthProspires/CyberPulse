@@ -12,9 +12,10 @@ import streamlit as st
 
 from components.command_center import render_command_center_hero
 from components.risk_forecast import render_risk_posture_forecast
+from components.risk_scenarios import render_risk_scenarios
 from components.security_overview import render_security_overview
 from components.software_inventory import render_software_inventory
-from components.theme import inject_command_center_theme
+from components.theme import inject_command_center_theme, render_html
 from dashboard.queries import (
     count_vulnerabilities,
     get_asset_matches,
@@ -44,6 +45,7 @@ NAV_ITEMS = [
     "Security Overview",
     "Software Inventory",
     "Risk & Forecast",
+    "Risk Scenarios",
     "Vulnerability Explorer",
     "EPSS Intelligence",
     "KEV Intelligence",
@@ -70,7 +72,7 @@ def _render_sidebar() -> tuple[str, bool]:
         st.query_params["page"] = st.session_state["active_page"]
 
     with st.sidebar:
-        st.markdown(
+        render_html(
             """
             <div class="cp-brand">
               <div class="cp-brand-icon">
@@ -83,8 +85,7 @@ def _render_sidebar() -> tuple[str, bool]:
               </div>
               <div class="cp-brand-text">CyberPulse</div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         selected = st.radio(
@@ -101,7 +102,7 @@ def _render_sidebar() -> tuple[str, bool]:
         st.markdown("<div style='height: 18px'></div>", unsafe_allow_html=True)
         auto_refresh = st.toggle("Live Auto-Refresh (30s)", value=True)
 
-        st.markdown(
+        render_html(
             """
             <div class="cp-sidebar-profile">
               <div class="cp-avatar">CP</div>
@@ -112,8 +113,7 @@ def _render_sidebar() -> tuple[str, bool]:
                 </div>
               </div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
     return selected, auto_refresh
@@ -123,13 +123,12 @@ def _render_topbar(active_page: str) -> None:
     """Render top breadcrumb bar and manual refresh button."""
     left_col, right_col = st.columns([6, 1.3])
     with left_col:
-        st.markdown(
+        render_html(
             f"""
             <div class="cp-topbar">
               <div class="cp-breadcrumb">Dashboard &nbsp;&rsaquo;&nbsp; <span>{active_page}</span></div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
     with right_col:
         if st.button("↻ Refresh Now", width="stretch"):
@@ -500,6 +499,8 @@ def main() -> None:
             render_software_inventory()
         elif selected_page == "Risk & Forecast":
             render_risk_posture_forecast()
+        elif selected_page == "Risk Scenarios":
+            render_risk_scenarios()
         elif selected_page == "Vulnerability Explorer":
             _render_vulnerability_explorer()
         elif selected_page == "EPSS Intelligence":
